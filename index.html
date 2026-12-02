@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>1+N 手把測試 v3</title>
+<title>1+N 手把測試 v4</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <style>
@@ -48,6 +48,8 @@ body { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none
 .beads { display: flex; gap: 4px; min-height: 18px; }
 .bead { width: 16px; height: 16px; border-radius: 50%; }
 .act { font-weight: 700; font-size: 14px; min-height: 18px; }
+.plate { font-size: 13px; color: var(--muted); min-height: 34px; line-height: 1.35; }
+.plate b { color: var(--ink); }
 #arena { width: 100%; height: 320px; border-radius: 16px; background: var(--floor); display: block; }
 .arenaNote { color: var(--muted); font-size: 13px; margin: -8px 0 0; }
 
@@ -104,7 +106,7 @@ body.pad-mode { position: fixed; inset: 0; overflow: hidden; }
   <div class="stage">
     <div class="slots" id="slots"></div>
     <canvas id="arena"></canvas>
-    <p class="arenaNote">場地預覽：左右為 x、上下為 z（深度）。圓點就是玩家，用來感受走、跑、側閃的手感。</p>
+    <p class="arenaNote">場地預覽：左右為 x、上下為 z（深度）。圓點就是玩家，三角形是面向；欄位裡的名牌會即時顯示放開或出招會打出什麼。</p>
   </div>
 </section>
 
@@ -185,9 +187,93 @@ function startHost() {
     el.className = 'slot on'; el.style.borderColor = `var(${PLAYER_COLORS[i]})`;
     el.innerHTML = `<div class="who" style="color:var(${PLAYER_COLORS[i]})">P${i + 1}</div>
       <div class="ping">--<small>ms</small></div><div class="meta">判斷中</div>
-      <div class="beads"></div><div class="act"></div>`;
+      <div class="beads"></div><div class="plate"></div><div class="act"></div>`;
   }
   const q = (i, sel) => slotEls[i].querySelector(sel);
+
+  // ===== 招式判定（依 MOVES.md 最新討論） =====
+  const MAX_BEADS = 8, IDLE_CLEAR_MS = 2000, TAP_MS = 250, GUARD_CLEAR_MS = 500;
+  const DIR_KIND = { front: '物理', none: '特殊', back: '變化' };
+  const DIR_KEY = { front: '前攻', none: '攻', back: '後攻' };
+  function magickaName(beads) {
+    const c = { 主: 0, 副: 0, 攻: 0, 戰: 0 }; beads.forEach(b => c[b]++);
+    let form;
+    if (!c.攻 && !c.戰) form = '錐形噴射';
+    else if (c.攻 && !c.戰) form = c.攻 >= 3 ? '突進斬' : '近距斬';
+    else if (!c.攻 && c.戰) form = c.戰 >= 2 ? '原地屏障' : '自身護盾';
+    else form = '遠距投射物';
+    const el = []; if (c.主) el.push('主×' + c.主); if (c.副) el.push('副×' + c.副);
+    return `${form}（${el.join(' ')}，共 ${beads.length} 顆）`;
+  }
+  function fixedName(beads, dir) {
+    const mid = beads.slice(1);
+    if (dir === 'back' && mid.join('') === '主副主副戰') return 'Mega 進化（測試版不檢查血量）';
+    if (!mid.length) return { front: '投技', none: '集氣', back: '後撤步' }[dir];
+    const k = mid[0];
+    if (mid.some(b => b !== k)) return `指令不符 → ${DIR_KIND[dir]}弱招`;
+    const n = mid.length, tier = n >= 5 ? '強' : n >= 3 ? '中' : '弱';
+    return `${{ 主: '主屬', 副: '副屬', 戰: '非本系' }[k]}・${DIR_KIND[dir]}・${tier}`;
+  }
+  const layerOf = p => !p.beads.length ? null : p.beads[0] === '戰' ? 'fixed' : 'magicka';
+  function dirOf(p, x) { const f = x * p.sim.face; return f > 0.35 ? 'front' : f < -0.35 ? 'back' : 'none'; }
+
+  function render(i) {
+    const p = slots[i]; if (!p) return;
+    q(i, '.beads').innerHTML = p.beads.map(b => `<div class="bead" style="background:${BTN_COLORS[b]}"></div>`).join('');
+    const L = layerOf(p);
+    let plate = '';
+    if (L === 'magicka') plate = `Magicka 層｜長按主／副／攻放開 → <b>${magickaName(p.beads)}</b>`;
+    else if (L === 'fixed') { const d = dirOf(p, p.sim.jx); plate = `固定招式層｜${DIR_KEY[d]} → <b>${fixedName(p.beads, d)}</b>`; }
+    if (p.guarding) plate = '<b>防禦中</b>' + (plate ? '｜' + plate : '');
+    q(i, '.plate').innerHTML = plate;
+  }
+  function clearBeads(i, why) { const p = slots[i]; p.beads = []; if (why) showAct(i, why); render(i); }
+  function addBead(i, b) {
+    const p = slots[i];
+    if (p.beads.length >= MAX_BEADS) { showAct(i, '已滿 8 顆，按鍵無效'); return; }
+    p.beads.push(b); render(i);
+  }
+  function dash(p, dir, speed, time) { p.sim.dashV = dir * speed; p.sim.dashT = time; }
+
+  function onDown(i, d) {
+    const p = slots[i], now = performance.now();
+    p.lastInput = now;
+    if (d.b === '戰') {
+      if (p.sim.run && !p.beads.length) { p.tacUsed = true; dash(p, p.sim.face, 430, 0.35); showAct(i, '前滾'); return; }
+      p.tacUsed = false; p.guarding = true; render(i);
+      clearTimeout(p.guardTimer);
+      p.guardTimer = setTimeout(() => { if (slots[i] === p && p.guarding && p.beads.length) clearBeads(i, '防禦超過 0.5 秒，清空珠串'); }, GUARD_CLEAR_MS);
+      return;
+    }
+    if (d.b === '攻') {
+      const L = layerOf(p);
+      if (!L) { p.atk = 'jab'; showAct(i, '平A'); return; }
+      if (L === 'fixed') {
+        const dir = dirOf(p, d.x), name = fixedName(p.beads, dir);
+        if (name === '後撤步') dash(p, -p.sim.face, 380, 0.2);
+        if (name === '投技') dash(p, p.sim.face, 200, 0.12);
+        p.atk = 'done'; p.beads = []; showAct(i, name); render(i); return;
+      }
+      p.atk = 'magicka'; addBead(i, '攻'); return;
+    }
+    addBead(i, d.b); // 主／副：空序列時即進入 Magicka 層
+  }
+  function onUp(i, d) {
+    const p = slots[i];
+    p.lastInput = performance.now();
+    if (d.b === '戰') {
+      clearTimeout(p.guardTimer); p.guarding = false;
+      if (!p.tacUsed && d.ms < TAP_MS) addBead(i, '戰'); else render(i);
+      return;
+    }
+    if (d.b === '攻') {
+      if (p.atk === 'jab' && d.ms >= TAP_MS) showAct(i, '蓄力重擊');
+      else if (p.atk === 'magicka' && d.ms >= TAP_MS) release(i);
+      p.atk = null; return;
+    }
+    if (d.ms >= TAP_MS && layerOf(p) === 'magicka') release(i);
+  }
+  function release(i) { const p = slots[i]; if (!p.beads.length) return; showAct(i, '放招：' + magickaName(p.beads)); p.beads = []; render(i); }
   function showAct(i, text) { const p = slots[i]; if (!p) return; q(i, '.act').textContent = text; p.sim.label = text; p.sim.labelT = 0.8; }
 
   // 場地
@@ -205,7 +291,9 @@ function startHost() {
     for (const { p } of live) {
       const s = p.sim;
       let vx = 0, vz = 0;
-      if (s.dodgeT > 0) { vz = s.dodgeDir * DODGE_SPEED; s.dodgeT -= dt; }
+      if (p.beads.length && !p.guarding && now - p.lastInput > IDLE_CLEAR_MS) clearBeads(live.find(o => o.p === p).i, '2 秒未輸入，清空珠串');
+      if (s.dashT > 0) { vx = s.dashV; s.dashT -= dt; }
+      else if (s.dodgeT > 0) { vz = s.dodgeDir * DODGE_SPEED; s.dodgeT -= dt; }
       else if (s.run) { vx = s.face * RUN; vz = s.jy * WALK * 0.6; }
       else { vx = s.jx * WALK; vz = s.jy * WALK * 0.7; if (Math.abs(s.jx) > 0.1) s.face = Math.sign(s.jx); }
       s.x = Math.max(30, Math.min(W - 30, s.x + vx * dt));
@@ -218,6 +306,7 @@ function startHost() {
       ctx.fillStyle = 'rgba(0,0,0,.18)';
       ctx.beginPath(); ctx.ellipse(s.x, s.z, 20, 7, 0, 0, Math.PI * 2); ctx.fill();
       const lift = s.dodgeT > 0 ? 6 : 0;
+      if (p.guarding) { ctx.strokeStyle = cssVar('--tac'); ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(s.x, s.z - 24, 27, 0, Math.PI * 2); ctx.stroke(); }
       ctx.fillStyle = color;
       ctx.beginPath(); ctx.arc(s.x, s.z - 24 - lift, 18, 0, Math.PI * 2); ctx.fill();
       ctx.beginPath(); ctx.moveTo(s.x + s.face * 26, s.z - 24 - lift); ctx.lineTo(s.x + s.face * 16, s.z - 31 - lift); ctx.lineTo(s.x + s.face * 16, s.z - 17 - lift); ctx.fill();
@@ -245,7 +334,7 @@ function startHost() {
       const i = slots.indexOf(null);
       if (i === -1) { conn.send({ type: 'full' }); setTimeout(() => conn.close(), 300); return; }
       const W = canvas.clientWidth, H = canvas.clientHeight;
-      const p = slots[i] = { conn, beads: [], sim: { x: W * (0.2 + i * 0.2), z: H * 0.6, face: 1, jx: 0, jy: 0, run: false, dodgeT: 0, dodgeDir: 0, label: '', labelT: 0 } };
+      const p = slots[i] = { conn, beads: [], sim: { x: W * (0.2 + i * 0.2), z: H * 0.6, face: 1, jx: 0, jy: 0, run: false, dodgeT: 0, dodgeDir: 0, dashT: 0, dashV: 0, label: '', labelT: 0 }, lastInput: 0, guarding: false, atk: null };
       setJoined(i);
       conn.send({ type: 'welcome', slot: i });
       setTimeout(async () => {
@@ -260,21 +349,14 @@ function startHost() {
         switch (d.type) {
           case 'ping': conn.send({ type: 'pong', t: d.t }); break;
           case 'rtt': { const el = q(i, '.ping'); el.className = 'ping ' + pingClass(d.avg); el.innerHTML = `${Math.round(d.avg)}<small>ms</small>`; break; }
-          case 'joy': s.jx = d.x; s.jy = d.y; break;
+          case 'joy': s.jx = d.x; s.jy = d.y; if (layerOf(p) === 'fixed') render(i); break;
           case 'run': s.run = d.on; if (d.on) { s.face = d.dir; showAct(i, '跑'); } break;
           case 'dodge': s.dodgeT = DODGE_TIME; s.dodgeDir = d.dir; showAct(i, d.dir < 0 ? '側閃 ↑' : '側閃 ↓'); break;
-          case 'down':
-            conn.send({ type: 'pong', t: d.t });
-            if (p.beads.length >= 8) break;
-            p.beads.push(d.b);
-            q(i, '.beads').innerHTML = p.beads.map(b => `<div class="bead" style="background:${BTN_COLORS[b]}"></div>`).join('');
-            break;
-          case 'up':
-            if (d.held) { showAct(i, `放招（${p.beads.length} 顆）`); p.beads = []; setTimeout(() => { if (!p.beads.length) q(i, '.beads').innerHTML = ''; }, 400); }
-            break;
+          case 'down': conn.send({ type: 'pong', t: d.t }); s.jx = d.x ?? s.jx; onDown(i, d); break;
+          case 'up': onUp(i, d); break;
         }
       });
-      conn.on('close', () => { if (slots[i] === p) { slots[i] = null; setEmpty(i); } });
+      conn.on('close', () => { clearTimeout(p.guardTimer); if (slots[i] === p) { slots[i] = null; setEmpty(i); } });
     });
   });
 
@@ -359,7 +441,8 @@ function startPad(roomId) {
   center = defaultCenter(); setMode('fixed');
   addEventListener('resize', () => { if (mode === 'fixed') placeRing(); });
 
-  let joy = null, curZone = null, lastPulse = null, running = null;
+  let joy = null, curZone = null, lastPulse = null, running = null, curJoy = { x: 0, y: 0 };
+  const RUN_KEEP_COS = 0.4; // 跑步中只要搖桿仍朝跑的方向（偏離水平約 66 度以內）就繼續跑
   let lastJoySend = 0, lastJoy = { x: 0, y: 0 };
   function sendJoy(x, y, force) {
     const now = performance.now();
@@ -401,7 +484,11 @@ function startPad(roomId) {
     if (len > R * DEAD) { const m = Math.min(1, (len - R * DEAD) / (R * (1 - DEAD))); nx = dx / len * m; ny = dy / len * m; }
     const z = zoneOf(dx, dy, len, R);
     if (z !== curZone) { if (z) pulse(z); curZone = z; }
-    if (running && z !== running) stopRun();
+    curJoy = { x: nx, y: ny };
+    if (running) {
+      const dir = running === 'left' ? -1 : 1;
+      if (len < R * DEAD * 1.5 || (dx * dir) / len < RUN_KEEP_COS) stopRun();
+    }
     sendJoy(nx, ny);
   }
 
@@ -439,20 +526,21 @@ function startPad(roomId) {
       const k = { b, t0: performance.now() };
       k.timer = setTimeout(() => { zones[b].classList.add('hold'); beep(TONES[b] * 2, 0.08); navigator.vibrate?.(30); }, HOLD_MS);
       keys.set(e.pointerId, k);
-      send({ type: 'down', b, t: performance.now() });
+      send({ type: 'down', b, t: performance.now(), x: curJoy.x, y: curJoy.y });
     }
   });
   pad.addEventListener('pointermove', e => { if (e.pointerId === joy) joyUpdate(e.clientX, e.clientY); });
   function release(e) {
     if (e.pointerId === joy) {
-      joy = null; curZone = null; stopRun(); knob.classList.add('hidden');
+      joy = null; curZone = null; curJoy = { x: 0, y: 0 }; stopRun(); knob.classList.add('hidden');
       if (mode === 'float') ring.classList.add('hidden');
       sendJoy(0, 0, true); return;
     }
     const k = keys.get(e.pointerId); if (!k) return;
     keys.delete(e.pointerId); clearTimeout(k.timer);
     zones[k.b].classList.remove('down', 'hold');
-    send({ type: 'up', b: k.b, held: performance.now() - k.t0 >= HOLD_MS });
+    const ms = performance.now() - k.t0;
+    send({ type: 'up', b: k.b, ms, held: ms >= HOLD_MS });
   }
   pad.addEventListener('pointerup', release);
   pad.addEventListener('pointercancel', release);
