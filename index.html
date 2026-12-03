@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>1+N 手把測試 v4</title>
+<title>1+N 手把測試 v5</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 <style>
@@ -50,6 +50,7 @@ body { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none
 .act { font-weight: 700; font-size: 14px; min-height: 18px; }
 .plate { font-size: 13px; color: var(--muted); min-height: 34px; line-height: 1.35; }
 .plate b { color: var(--ink); }
+.plate .dim { opacity: .55; }
 #arena { width: 100%; height: 320px; border-radius: 16px; background: var(--floor); display: block; }
 .arenaNote { color: var(--muted); font-size: 13px; margin: -8px 0 0; }
 
@@ -106,7 +107,7 @@ body.pad-mode { position: fixed; inset: 0; overflow: hidden; }
   <div class="stage">
     <div class="slots" id="slots"></div>
     <canvas id="arena"></canvas>
-    <p class="arenaNote">場地預覽：左右為 x、上下為 z（深度）。圓點就是玩家，三角形是面向；欄位裡的名牌會即時顯示放開或出招會打出什麼。</p>
+    <p class="arenaNote">場地預覽：左右為 x、上下為 z（深度）。圓點就是玩家，三角形是面向（自動面向最近的對手，單人時面向中央的木樁）。欄位裡的名牌會即時顯示出招結果。</p>
   </div>
 </section>
 
@@ -116,6 +117,7 @@ body.pad-mode { position: fixed; inset: 0; overflow: hidden; }
     <div class="ctls">
       <button class="ctl" id="btnMode">固定搖桿</button>
       <button class="ctl" id="btnCalib">重新校正</button>
+      <button class="ctl" id="btnCast">施放：方向</button>
     </div>
     <div id="ring"><div id="dead"></div></div>
     <div id="knob" class="hidden"></div>
@@ -215,15 +217,34 @@ function startHost() {
     return `${{ 主: '主屬', 副: '副屬', 戰: '非本系' }[k]}・${DIR_KIND[dir]}・${tier}`;
   }
   const layerOf = p => !p.beads.length ? null : p.beads[0] === '戰' ? 'fixed' : 'magicka';
-  function dirOf(p, x) { const f = x * p.sim.face; return f > 0.35 ? 'front' : f < -0.35 ? 'back' : 'none'; }
+  // 方向以角色面向為準；必須以左右為主，往上下推（移動、閃躲）一律算「不推」
+  function dirOf(p, x, y = 0) {
+    if (Math.abs(x) < 0.35 || Math.abs(x) < Math.abs(y)) return 'none';
+    return x * p.sim.face > 0 ? 'front' : 'back';
+  }
+  // B：方向施放。施放用的那下攻不算珠
+  function magickaDirName(beads, dir) {
+    const c = { 主: 0, 副: 0, 攻: 0, 戰: 0 }; beads.forEach(b => c[b]++);
+    const kind = !c.攻 && !c.戰 ? 'el' : c.攻 && !c.戰 ? 'atk' : !c.攻 && c.戰 ? 'tac' : 'mix';
+    const FORMS = {
+      front: { el: '錐形噴射', atk: c.攻 >= 3 ? '突進斬' : '近距斬', mix: '遠距投射物', tac: '向前防禦壁' },
+      back:  { el: '屬性纏身', atk: '後撤反擊斬', mix: '武器附魔', tac: c.戰 >= 2 ? '原地屏障' : '自身護盾' },
+    };
+    const el = []; if (c.主) el.push('主×' + c.主); if (c.副) el.push('副×' + c.副);
+    return `${FORMS[dir][kind]}（${el.join(' ')}，共 ${beads.length} 顆）`;
+  }
 
   function render(i) {
     const p = slots[i]; if (!p) return;
     q(i, '.beads').innerHTML = p.beads.map(b => `<div class="bead" style="background:${BTN_COLORS[b]}"></div>`).join('');
     const L = layerOf(p);
     let plate = '';
-    if (L === 'magicka') plate = `Magicka 層｜長按主／副／攻放開 → <b>${magickaName(p.beads)}</b>`;
-    else if (L === 'fixed') { const d = dirOf(p, p.sim.jx); plate = `固定招式層｜${DIR_KEY[d]} → <b>${fixedName(p.beads, d)}</b>`; }
+    if (L === 'magicka' && p.castMode === 'dir') {
+      const d = dirOf(p, p.sim.jx, p.sim.jy), on = k => d === k ? '' : ' class="dim"';
+      plate = `Magicka 層｜<span${on('front')}>前攻 → <b>${magickaDirName(p.beads, 'front')}</b></span><br><span${on('back')}>後攻 → <b>${magickaDirName(p.beads, 'back')}</b></span>`;
+    }
+    else if (L === 'magicka') plate = `Magicka 層｜長按主／副／攻放開 → <b>${magickaName(p.beads)}</b>`;
+    else if (L === 'fixed') { const d = dirOf(p, p.sim.jx, p.sim.jy); plate = `固定招式層｜${DIR_KEY[d]} → <b>${fixedName(p.beads, d)}</b>`; }
     if (p.guarding) plate = '<b>防禦中</b>' + (plate ? '｜' + plate : '');
     q(i, '.plate').innerHTML = plate;
   }
@@ -249,10 +270,14 @@ function startHost() {
       const L = layerOf(p);
       if (!L) { p.atk = 'jab'; showAct(i, '平A'); return; }
       if (L === 'fixed') {
-        const dir = dirOf(p, d.x), name = fixedName(p.beads, dir);
+        const dir = dirOf(p, d.x, d.y), name = fixedName(p.beads, dir);
         if (name === '後撤步') dash(p, -p.sim.face, 380, 0.2);
         if (name === '投技') dash(p, p.sim.face, 200, 0.12);
         p.atk = 'done'; p.beads = []; showAct(i, name); render(i); return;
+      }
+      if (p.castMode === 'dir') {
+        const dir = dirOf(p, d.x, d.y);
+        if (dir !== 'none') { p.atk = 'done'; showAct(i, '放招：' + magickaDirName(p.beads, dir)); p.beads = []; render(i); return; }
       }
       p.atk = 'magicka'; addBead(i, '攻'); return;
     }
@@ -268,10 +293,10 @@ function startHost() {
     }
     if (d.b === '攻') {
       if (p.atk === 'jab' && d.ms >= TAP_MS) showAct(i, '蓄力重擊');
-      else if (p.atk === 'magicka' && d.ms >= TAP_MS) release(i);
+      else if (p.atk === 'magicka' && p.castMode === 'hold' && d.ms >= TAP_MS) release(i);
       p.atk = null; return;
     }
-    if (d.ms >= TAP_MS && layerOf(p) === 'magicka') release(i);
+    if (p.castMode === 'hold' && d.ms >= TAP_MS && layerOf(p) === 'magicka') release(i);
   }
   function release(i) { const p = slots[i]; if (!p.beads.length) return; showAct(i, '放招：' + magickaName(p.beads)); p.beads = []; render(i); }
   function showAct(i, text) { const p = slots[i]; if (!p) return; q(i, '.act').textContent = text; p.sim.label = text; p.sim.labelT = 0.8; }
@@ -295,10 +320,20 @@ function startHost() {
       if (s.dashT > 0) { vx = s.dashV; s.dashT -= dt; }
       else if (s.dodgeT > 0) { vz = s.dodgeDir * DODGE_SPEED; s.dodgeT -= dt; }
       else if (s.run) { vx = s.face * RUN; vz = s.jy * WALK * 0.6; }
-      else { vx = s.jx * WALK; vz = s.jy * WALK * 0.7; if (Math.abs(s.jx) > 0.1) s.face = Math.sign(s.jx); }
+      else { vx = s.jx * WALK; vz = s.jy * WALK * 0.7; }
+      // 永遠面向最近的對手；單人時面向場地中央的木樁
+      const foe = live.filter(o => o.p !== p).sort((a, b) => Math.abs(a.p.sim.x - s.x) - Math.abs(b.p.sim.x - s.x))[0];
+      const tx = foe ? foe.p.sim.x : W / 2;
+      if (!s.run && Math.abs(tx - s.x) > 4) s.face = Math.sign(tx - s.x);
       s.x = Math.max(30, Math.min(W - 30, s.x + vx * dt));
       s.z = Math.max(50, Math.min(H - 20, s.z + vz * dt));
       if (s.labelT > 0) s.labelT -= dt;
+    }
+    if (live.length === 1) { // 木樁
+      const dx = W / 2, dz = H * 0.55;
+      ctx.fillStyle = 'rgba(0,0,0,.18)'; ctx.beginPath(); ctx.ellipse(dx, dz, 16, 6, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = cssVar('--muted'); ctx.fillRect(dx - 9, dz - 52, 18, 52);
+      ctx.fillStyle = cssVar('--ink'); ctx.font = '600 12px system-ui'; ctx.textAlign = 'center'; ctx.fillText('木樁', dx, dz - 60);
     }
     live.sort((a, b) => a.p.sim.z - b.p.sim.z);
     for (const { p, i } of live) {
@@ -334,7 +369,7 @@ function startHost() {
       const i = slots.indexOf(null);
       if (i === -1) { conn.send({ type: 'full' }); setTimeout(() => conn.close(), 300); return; }
       const W = canvas.clientWidth, H = canvas.clientHeight;
-      const p = slots[i] = { conn, beads: [], sim: { x: W * (0.2 + i * 0.2), z: H * 0.6, face: 1, jx: 0, jy: 0, run: false, dodgeT: 0, dodgeDir: 0, dashT: 0, dashV: 0, label: '', labelT: 0 }, lastInput: 0, guarding: false, atk: null };
+      const p = slots[i] = { conn, beads: [], sim: { x: W * (0.2 + i * 0.2), z: H * 0.6, face: 1, jx: 0, jy: 0, run: false, dodgeT: 0, dodgeDir: 0, dashT: 0, dashV: 0, label: '', labelT: 0 }, lastInput: 0, guarding: false, atk: null, castMode: 'dir' };
       setJoined(i);
       conn.send({ type: 'welcome', slot: i });
       setTimeout(async () => {
@@ -349,10 +384,11 @@ function startHost() {
         switch (d.type) {
           case 'ping': conn.send({ type: 'pong', t: d.t }); break;
           case 'rtt': { const el = q(i, '.ping'); el.className = 'ping ' + pingClass(d.avg); el.innerHTML = `${Math.round(d.avg)}<small>ms</small>`; break; }
-          case 'joy': s.jx = d.x; s.jy = d.y; if (layerOf(p) === 'fixed') render(i); break;
+          case 'joy': s.jx = d.x; s.jy = d.y; if (p.beads.length) render(i); break;
+          case 'castMode': p.castMode = d.m; showAct(i, d.m === 'dir' ? '施放：方向攻' : '施放：長按'); render(i); break;
           case 'run': s.run = d.on; if (d.on) { s.face = d.dir; showAct(i, '跑'); } break;
           case 'dodge': s.dodgeT = DODGE_TIME; s.dodgeDir = d.dir; showAct(i, d.dir < 0 ? '側閃 ↑' : '側閃 ↓'); break;
-          case 'down': conn.send({ type: 'pong', t: d.t }); s.jx = d.x ?? s.jx; onDown(i, d); break;
+          case 'down': conn.send({ type: 'pong', t: d.t }); s.jx = d.x ?? s.jx; s.jy = d.y ?? s.jy; onDown(i, d); break;
           case 'up': onUp(i, d); break;
         }
       });
@@ -405,7 +441,7 @@ function startPad(roomId) {
   peer.on('error', e => info('padRoute', `<span class="bad">無法連線（${e.type}），重新掃碼</span>`));
   peer.on('open', () => {
     conn = peer.connect(roomId, { reliable: false });
-    conn.on('open', () => setInterval(() => send({ type: 'ping', t: performance.now() }), 1000));
+    conn.on('open', () => { send({ type: 'castMode', m: castMode }); setInterval(() => send({ type: 'ping', t: performance.now() }), 1000); });
     conn.on('data', d => {
       if (d.type === 'welcome') info('padWho', 'P' + (d.slot + 1));
       if (d.type === 'full') info('padRoute', '<span class="bad">房間已滿</span>');
@@ -503,6 +539,14 @@ function startPad(roomId) {
 
   // ===== 觸控分派 =====
   btnMode.addEventListener('pointerdown', e => { e.stopPropagation(); setMode(mode === 'fixed' ? 'float' : 'fixed'); });
+  let castMode = 'dir';
+  const btnCast = document.getElementById('btnCast');
+  btnCast.addEventListener('pointerdown', e => {
+    e.stopPropagation();
+    castMode = castMode === 'dir' ? 'hold' : 'dir';
+    btnCast.textContent = castMode === 'dir' ? '施放：方向' : '施放：長按';
+    send({ type: 'castMode', m: castMode });
+  });
   btnCalib.addEventListener('pointerdown', e => { e.stopPropagation(); calibrating = true; calibEl.classList.remove('hidden'); });
 
   let firstTouch = true;
